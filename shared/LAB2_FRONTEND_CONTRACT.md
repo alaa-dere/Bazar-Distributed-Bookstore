@@ -1,4 +1,4 @@
-# Lab 2 frontend cache API
+# Lab 2 frontend API
 
 These unauthenticated endpoints are intended for the internal lab network.
 The frontend runs at `http://frontend:5000` in Docker and
@@ -62,3 +62,42 @@ caches. For example, gate reads for the affected book until the write is
 visible on eligible replicas and all caches acknowledge invalidation.
 The coordinator can use the same POST and acknowledgement within that
 protocol. Phase 2 provides no such gate.
+
+## Round-robin forwarding
+
+Set comma-separated base URLs in the frontend environment before startup.
+These example hostnames require separately deployed replicas.
+
+```env
+CATALOG_REPLICAS=http://catalog1:5001,http://catalog2:5001
+ORDER_REPLICAS=http://order1:5002,http://order2:5002
+```
+
+The frontend trims whitespace and trailing slashes and ignores empty entries.
+Each nonempty list overrides its Lab 1 URL. If the list is missing or empty,
+the frontend uses a single address from the following table.
+
+| Pool | Lab 1 variable | Local default | Request timeout |
+| --- | --- | --- | --- |
+| Catalog | `CATALOG_URL` | `http://localhost:5001` | 5 seconds |
+| Order | `ORDER_URL` | `http://localhost:5002` | 15 seconds |
+
+Each frontend process starts at the first address in each list. The pools
+advance independently in list order and wrap around. Selection is synchronized
+across threads. HTTP calls can overlap and finish in a different order.
+Each forwarded request logs the selected replica and endpoint.
+
+- Searches and uncached book reads share the Catalog rotation. A cache hit
+  leaves the rotation unchanged. With caching disabled every read advances it.
+- Every purchase uses the next Order replica. HTTP 200 still invalidates the
+  local book entry. Cache management and health requests use neither pool.
+
+Each attempt consumes one turn even if it fails. The frontend preserves backend
+JSON and status codes, returns 504 on timeout and 503 for connection errors or
+invalid JSON. It never retries a failed purchase on another replica. A timeout
+can occur after the purchase has already been recorded.
+
+The current Compose configuration uses one address per service. Multi-replica
+integration requires deploying the replicas, configuring the lists and testing
+write coordination and cache invalidation across processes. Rotation provides
+no health checks, failover or replica consistency guarantees.

@@ -1,11 +1,11 @@
 
-import os
 import requests
 
 from flask import Blueprint, current_app, jsonify
 
 if __package__:
     from .cache import BookCache
+    from .load_balancer import RoundRobin
 else:
     # Lab 1 also loads this file directly with importlib.
     import sys
@@ -15,27 +15,27 @@ else:
     if frontend_dir not in sys.path:
         sys.path.append(frontend_dir)
     from cache import BookCache
+    from load_balancer import RoundRobin
 
 # Routes related to book search and information.
 catalog_blueprint = Blueprint("catalog", __name__)
 
-# Docker service URL (configurable for local testing).
-CATALOG_URL = os.getenv(
-    "CATALOG_URL",
-    "http://localhost:5001"
-)
-
 
 @catalog_blueprint.record_once
-def init_cache(state):
+def init_catalog(state):
     state.app.extensions["book_cache"] = BookCache()
+    state.app.extensions["catalog_pool"] = RoundRobin.from_env(
+        "CATALOG", "http://localhost:5001"
+    )
 
 
 def forward_catalog_request(endpoint):
     """Forward a GET request to the Catalog Service."""
+    replica = current_app.extensions["catalog_pool"].select()
+    print(f"[FRONTEND] Catalog replica: {replica} endpoint: {endpoint}", flush=True)
     try:
         response = requests.get(
-            f"{CATALOG_URL}{endpoint}",
+            f"{replica}{endpoint}",
             timeout=5
         )
 

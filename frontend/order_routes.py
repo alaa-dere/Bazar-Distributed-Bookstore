@@ -5,21 +5,27 @@ Forwards POST /purchase/<id> to the Order Service and returns its
 JSON reply and HTTP status to the client.
 """
 
-import os
 import requests
 
 from flask import Blueprint, current_app, jsonify
 
-order_blueprint = Blueprint("order", __name__)
+if __package__:
+    from .load_balancer import RoundRobin
+else:
+    from load_balancer import RoundRobin
 
-ORDER_URL = os.getenv(
-    "ORDER_URL",
-    "http://localhost:5002"
-)
+order_blueprint = Blueprint("order", __name__)
 
 # The order service calls the catalog up to three times with a 5 second
 # timeout each, so we wait longer than that before giving up on it.
 ORDER_TIMEOUT = 15
+
+
+@order_blueprint.record_once
+def init_order(state):
+    state.app.extensions["order_pool"] = RoundRobin.from_env(
+        "ORDER", "http://localhost:5002"
+    )
 
 
 def forward_order_request(endpoint):
@@ -34,9 +40,11 @@ def forward_order_request(endpoint):
         by the order service, or 504 on timeout, or 503 if the order
         service cannot be reached or does not reply with JSON.
     """
+    replica = current_app.extensions["order_pool"].select()
+    print(f"[FRONTEND] Order replica: {replica} endpoint: {endpoint}", flush=True)
     try:
         response = requests.post(
-            f"{ORDER_URL}{endpoint}",
+            f"{replica}{endpoint}",
             timeout=ORDER_TIMEOUT
         )
 
