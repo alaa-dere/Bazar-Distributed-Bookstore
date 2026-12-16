@@ -1,3 +1,17 @@
+# Bazar.com Lab 2: one frontend, two catalog replicas (catalog1 is the
+# primary, catalog2 a backup) and two order replicas. Every replica has
+# its own volume, so each owns a separate SQLite database.
+# See shared/LAB2_REPLICATION_CONTRACT.md.
+#
+# Start order: catalog1 -> catalog2 -> order1/order2 -> frontend.
+# The catalogs do not depend on the frontend: catalog1 keeps the cache
+# invalidations it could not deliver and retries them until it can.
+
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 5
+  start_period: 10s
 
 services:
 
@@ -9,25 +23,26 @@ services:
       - "5000:5000"
     environment:
       PORT: "5000"
-      CATALOG_URL: "http://catalog:5001"
-      ORDER_URL: "http://order:5002"
+      CATALOG_REPLICAS: "http://catalog1:5001,http://catalog2:5001"
+      ORDER_REPLICAS: "http://order1:5002,http://order2:5002"
     depends_on:
-      catalog:
+      catalog1:
         condition: service_healthy
-      order:
+      catalog2:
+        condition: service_healthy
+      order1:
+        condition: service_healthy
+      order2:
         condition: service_healthy
     healthcheck:
+      <<: *healthcheck
       test:
         - CMD
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://localhost:5000/health', timeout=3)"
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
 
-  catalog:
+  catalog1:
     build:
       context: .
       dockerfile: catalog/Dockerfile
@@ -36,20 +51,47 @@ services:
     environment:
       PORT: "5001"
       CATALOG_DB_PATH: "/data/catalog.db"
+      CATALOG_ROLE: "primary"
+      CATALOG_BACKUPS: "http://catalog2:5001"
+      FRONTEND_URLS: "http://frontend:5000"
     volumes:
-      - catalog_data:/data
+      - catalog1_data:/data
     healthcheck:
+      <<: *healthcheck
       test:
         - CMD
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://localhost:5001/health', timeout=3)"
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
 
-  order:
+  catalog2:
+    build:
+      context: .
+      dockerfile: catalog/Dockerfile
+    ports:
+      - "5011:5001"
+    environment:
+      PORT: "5001"
+      CATALOG_DB_PATH: "/data/catalog.db"
+      CATALOG_ROLE: "backup"
+      CATALOG_PRIMARY_URL: "http://catalog1:5001"
+    volumes:
+      - catalog2_data:/data
+    # The backup copies the primary's table before it starts listening.
+    depends_on:
+      catalog1:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5001/health', timeout=3)"
+
+  # order1 reads from the primary and order2 from the backup. Writes from
+  # order2 reach the primary through the backup's forwarding.
+  order1:
     build:
       context: .
       dockerfile: order/Dockerfile
@@ -58,23 +100,47 @@ services:
     environment:
       PORT: "5002"
       ORDER_DB_PATH: "/data/orders.db"
-      CATALOG_URL: "http://catalog:5001"
+      CATALOG_URL: "http://catalog1:5001"
+      ORDER_PEERS: "http://order2:5002"
     volumes:
-      - order_data:/data
+      - order1_data:/data
     depends_on:
-      catalog:
+      catalog1:
         condition: service_healthy
     healthcheck:
+      <<: *healthcheck
       test:
         - CMD
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://localhost:5002/health', timeout=3)"
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
+
+  order2:
+    build:
+      context: .
+      dockerfile: order/Dockerfile
+    ports:
+      - "5012:5002"
+    environment:
+      PORT: "5002"
+      ORDER_DB_PATH: "/data/orders.db"
+      CATALOG_URL: "http://catalog2:5001"
+      ORDER_PEERS: "http://order1:5002"
+    volumes:
+      - order2_data:/data
+    depends_on:
+      catalog2:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5002/health', timeout=3)"
 
 volumes:
-  catalog_data:
-  order_data:
+  catalog1_data:
+  catalog2_data:
+  order1_data:
+  order2_data:
