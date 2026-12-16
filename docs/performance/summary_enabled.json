@@ -1,0 +1,41 @@
+{
+  "timestamp_utc": "2026-12-16T17:07:12.046397+00:00",
+  "mode_label": "enabled",
+  "base_url": "http://localhost:5000",
+  "book_id": 2,
+  "requests": 100,
+  "cases": {
+    "repeated_info": {
+      "n": 100,
+      "avg_ms": 7.977,
+      "median_ms": 4.95,
+      "p95_ms": 20.455,
+      "min_ms": 3.207,
+      "max_ms": 29.532
+    },
+    "invalidated_info": {
+      "n": 100,
+      "avg_ms": 12.472,
+      "median_ms": 9.083,
+      "p95_ms": 26.551,
+      "min_ms": 6.177,
+      "max_ms": 27.728,
+      "invalidation_overhead_ms": {
+        "n": 100,
+        "avg_ms": 10.31,
+        "median_ms": 5.305,
+        "p95_ms": 27.497,
+        "min_ms": 3.519,
+        "max_ms": 28.12
+      }
+    },
+    "search": {
+      "n": 100,
+      "avg_ms": 12.4,
+      "median_ms": 8.63,
+      "p95_ms": 28.721,
+      "min_ms": 6.068,
+      "max_ms": 32.041
+    }
+  }
+}
