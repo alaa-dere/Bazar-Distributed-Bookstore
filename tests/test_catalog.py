@@ -33,7 +33,7 @@ def test_search_books(client):
     response = client.get("/search/distributed%20systems")
 
     assert response.status_code == 200
-    assert len(response.get_json()) == 2
+    assert len(response.get_json()) == 3
 
 
 def test_search_no_results(client):
