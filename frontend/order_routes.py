@@ -8,7 +8,7 @@ JSON reply and HTTP status to the client.
 import os
 import requests
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, current_app, jsonify
 
 order_blueprint = Blueprint("order", __name__)
 
@@ -78,4 +78,8 @@ def purchase_book(item_id):
     """
     print(f"[FRONTEND] Purchase request for book {item_id}", flush=True)
 
-    return forward_order_request(f"/purchase/{item_id}")
+    response, status = forward_order_request(f"/purchase/{item_id}")
+    cache = current_app.extensions.get("book_cache")
+    if status == 200 and cache is not None:
+        cache.invalidate(item_id)
+    return response, status

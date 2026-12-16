@@ -2,7 +2,19 @@
 import os
 import requests
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, current_app, jsonify
+
+if __package__:
+    from .cache import BookCache
+else:
+    # Lab 1 also loads this file directly with importlib.
+    import sys
+    from pathlib import Path
+
+    frontend_dir = str(Path(__file__).resolve().parent)
+    if frontend_dir not in sys.path:
+        sys.path.append(frontend_dir)
+    from cache import BookCache
 
 # Routes related to book search and information.
 catalog_blueprint = Blueprint("catalog", __name__)
@@ -12,6 +24,11 @@ CATALOG_URL = os.getenv(
     "CATALOG_URL",
     "http://localhost:5001"
 )
+
+
+@catalog_blueprint.record_once
+def init_cache(state):
+    state.app.extensions["book_cache"] = BookCache()
 
 
 def forward_catalog_request(endpoint):
@@ -53,4 +70,12 @@ def search_books(topic):
 def book_info(item_id):
     print(f"[FRONTEND] Requesting book info: {item_id}", flush=True)
 
-    return forward_catalog_request(f"/info/{item_id}")
+    cache = current_app.extensions["book_cache"]
+    data, generation = cache.lookup(item_id)
+    if data is not None:
+        return current_app.response_class(data, mimetype="application/json")
+
+    response, status = forward_catalog_request(f"/info/{item_id}")
+    if status == 200:
+        cache.store(item_id, response.get_data(), generation)
+    return response, status
