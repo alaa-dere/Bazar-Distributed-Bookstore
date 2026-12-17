@@ -1,0 +1,11 @@
+services:
+  frontend:
+    ports: !override ["127.0.0.1:15500:5000"]
+  catalog1:
+    ports: !override ["127.0.0.1:15501:5001"]
+  catalog2:
+    ports: !override ["127.0.0.1:15502:5001"]
+  order1:
+    ports: !override ["127.0.0.1:15503:5002"]
+  order2:
+    ports: !override ["127.0.0.1:15504:5002"]
