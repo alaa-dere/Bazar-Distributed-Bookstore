@@ -1,0 +1,350 @@
+Bazar.com Lab 2 - Sample Output
+Recorded by scripts/sample_output.py on 2026-12-17 21:00 UTC
+
+1. Search: old books and the three new ones (5, 6, 7)
+=====================================================
+
+$ python client/client.py search "distributed systems"
+[CLIENT] GET http://localhost:5000/search/distributed%20systems
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Search results for 'distributed systems'
+------------------------------------------------------------
+ID   Title
+1    How to get a good grade in DOS in 40 minutes a day
+2    RPCs for Noobs
+5    How to finish Project 3 on time
+------------------------------------------------------------
+
+$ python client/client.py search "undergraduate school"
+[CLIENT] GET http://localhost:5000/search/undergraduate%20school
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Search results for 'undergraduate school'
+------------------------------------------------------------
+ID   Title
+3    Xen and the Art of Surviving Undergraduate School
+4    Cooking for the Impatient Undergrad
+6    Why theory classes are so hard.
+7    Spring in the Pioneer Valley
+------------------------------------------------------------
+
+2. Cache: the first read is a MISS, the second a HIT
+====================================================
+
+> POST http://localhost:5000/cache/invalidate/5
+< 200 {"book_id": 5, "status": "invalidated"}
+
+> GET http://localhost:5000/cache/stats
+< 200 {"hits": 0, "invalidations": 8, "misses": 0}
+
+$ python client/client.py info 5
+[CLIENT] GET http://localhost:5000/info/5
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Book 5
+------------------------------------------------------------
+Title    : How to finish Project 3 on time
+Price    : $40.00
+In stock : 5
+------------------------------------------------------------
+
+$ python client/client.py info 5
+[CLIENT] GET http://localhost:5000/info/5
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Book 5
+------------------------------------------------------------
+Title    : How to finish Project 3 on time
+Price    : $40.00
+In stock : 5
+------------------------------------------------------------
+
+> GET http://localhost:5000/cache/stats
+< 200 {"hits": 1, "invalidations": 8, "misses": 1}
+
+3. Purchase: the cached entry is invalidated, the next read is fresh
+====================================================================
+
+$ python client/client.py purchase 5
+[CLIENT] POST http://localhost:5000/purchase/5
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Purchase book 5
+------------------------------------------------------------
+bought book How to finish Project 3 on time
+------------------------------------------------------------
+
+$ python client/client.py info 5
+[CLIENT] GET http://localhost:5000/info/5
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Book 5
+------------------------------------------------------------
+Title    : How to finish Project 3 on time
+Price    : $40.00
+In stock : 4
+------------------------------------------------------------
+
+> GET http://localhost:5000/cache/stats
+< 200 {"hits": 1, "invalidations": 11, "misses": 2}
+
+4. New stock through catalog2: forwarded to the primary, cache invalidated
+==========================================================================
+
+> PUT http://localhost:5011/update/5 {"quantity_delta": 1}
+< 200 {"id": 5, "price": 40.0, "quantity": 5}
+
+$ python client/client.py info 5
+[CLIENT] GET http://localhost:5000/info/5
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Book 5
+------------------------------------------------------------
+Title    : How to finish Project 3 on time
+Price    : $40.00
+In stock : 5
+------------------------------------------------------------
+
+> GET http://localhost:5001/info/5
+< 200 {"price": 40.0, "quantity": 5, "title": "How to finish Project 3 on time"}
+
+> GET http://localhost:5011/info/5
+< 200 {"price": 40.0, "quantity": 5, "title": "How to finish Project 3 on time"}
+
+5. Errors: sold out (409) and unknown book (404)
+================================================
+
+$ python client/client.py purchase 7
+[CLIENT] POST http://localhost:5000/purchase/7
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Purchase book 7
+------------------------------------------------------------
+bought book Spring in the Pioneer Valley
+------------------------------------------------------------
+
+$ python client/client.py purchase 7
+[CLIENT] POST http://localhost:5000/purchase/7
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Purchase book 7
+------------------------------------------------------------
+bought book Spring in the Pioneer Valley
+------------------------------------------------------------
+
+$ python client/client.py purchase 7
+[CLIENT] POST http://localhost:5000/purchase/7
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Purchase book 7
+------------------------------------------------------------
+bought book Spring in the Pioneer Valley
+------------------------------------------------------------
+
+$ python client/client.py purchase 7
+[CLIENT] POST http://localhost:5000/purchase/7
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Purchase book 7
+------------------------------------------------------------
+bought book Spring in the Pioneer Valley
+------------------------------------------------------------
+
+$ python client/client.py purchase 7
+[CLIENT] POST http://localhost:5000/purchase/7
+[CLIENT] Response status: 200
+------------------------------------------------------------
+Purchase book 7
+------------------------------------------------------------
+bought book Spring in the Pioneer Valley
+------------------------------------------------------------
+
+$ python client/client.py purchase 7
+[CLIENT] POST http://localhost:5000/purchase/7
+[CLIENT] Response status: 409
+------------------------------------------------------------
+Purchase book 7
+------------------------------------------------------------
+Error (409): Out of stock
+------------------------------------------------------------
+
+$ python client/client.py info 99
+[CLIENT] GET http://localhost:5000/info/99
+[CLIENT] Response status: 404
+------------------------------------------------------------
+Book 99
+------------------------------------------------------------
+Error (404): Book not found
+------------------------------------------------------------
+
+> PUT http://localhost:5001/update/7 {"quantity_delta": 5}
+< 200 {"id": 7, "price": 25.0, "quantity": 5}
+
+6. Service logs of this run
+===========================
+
+== frontend ==
+[FRONTEND] Searching for topic: distributed systems
+[FRONTEND] Catalog replica: http://catalog1:5001 endpoint: /search/distributed%20systems
+[FRONTEND] Searching for topic: undergraduate school
+[FRONTEND] Catalog replica: http://catalog2:5001 endpoint: /search/undergraduate%20school
+[FRONTEND] Received invalidation for book 5
+[FRONTEND] CACHE INVALIDATE book 5
+[FRONTEND] Invalidation acknowledged for book 5
+[FRONTEND] Requesting book info: 5
+[FRONTEND] CACHE MISS book 5
+[FRONTEND] Catalog replica: http://catalog1:5001 endpoint: /info/5
+[FRONTEND] CACHE STORE book 5
+[FRONTEND] Requesting book info: 5
+[FRONTEND] CACHE HIT book 5
+[FRONTEND] Purchase request for book 5
+[FRONTEND] Order replica: http://order1:5002 endpoint: /purchase/5
+[FRONTEND] Received invalidation for book 5
+[FRONTEND] CACHE INVALIDATE book 5
+[FRONTEND] Invalidation acknowledged for book 5
+[FRONTEND] Received invalidation for book 5
+[FRONTEND] CACHE INVALIDATE book 5
+[FRONTEND] Invalidation acknowledged for book 5
+[FRONTEND] Order service replied 200
+[FRONTEND] CACHE INVALIDATE book 5
+[FRONTEND] Requesting book info: 5
+[FRONTEND] CACHE MISS book 5
+[FRONTEND] Catalog replica: http://catalog2:5001 endpoint: /info/5
+[FRONTEND] CACHE STORE book 5
+[FRONTEND] Received invalidation for book 5
+[FRONTEND] CACHE INVALIDATE book 5
+[FRONTEND] Invalidation acknowledged for book 5
+[FRONTEND] Received invalidation for book 5
+[FRONTEND] CACHE INVALIDATE book 5
+[FRONTEND] Invalidation acknowledged for book 5
+[FRONTEND] Requesting book info: 5
+[FRONTEND] CACHE MISS book 5
+[FRONTEND] Catalog replica: http://catalog1:5001 endpoint: /info/5
+[FRONTEND] CACHE STORE book 5
+[FRONTEND] Purchase request for book 7
+[FRONTEND] Order replica: http://order2:5002 endpoint: /purchase/7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Order service replied 200
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Purchase request for book 7
+[FRONTEND] Order replica: http://order1:5002 endpoint: /purchase/7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Order service replied 200
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Purchase request for book 7
+[FRONTEND] Order replica: http://order2:5002 endpoint: /purchase/7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Order service replied 200
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Purchase request for book 7
+[FRONTEND] Order replica: http://order1:5002 endpoint: /purchase/7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Order service replied 200
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Purchase request for book 7
+[FRONTEND] Order replica: http://order2:5002 endpoint: /purchase/7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Order service replied 200
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Purchase request for book 7
+[FRONTEND] Order replica: http://order1:5002 endpoint: /purchase/7
+[FRONTEND] Order service replied 409
+[FRONTEND] Requesting book info: 99
+[FRONTEND] CACHE MISS book 99
+[FRONTEND] Catalog replica: http://catalog2:5001 endpoint: /info/99
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+[FRONTEND] Received invalidation for book 7
+[FRONTEND] CACHE INVALIDATE book 7
+[FRONTEND] Invalidation acknowledged for book 7
+
+== catalog1 ==
+[CATALOG-PRIMARY] Search topic: distributed systems | Results: 3
+[CATALOG-PRIMARY] Info requested for book 5
+[CATALOG-PRIMARY] Info requested for book 5
+[CATALOG-PRIMARY] WRITE book 5 | price 40.0 | quantity 4 | version 1 | lock 0.0ms | invalidate 3.6ms | write 39.7ms | sync 16.7ms | invalidate again 6.9ms | total 67.1ms
+[CATALOG-PRIMARY] WRITE book 5 | price 40.0 | quantity 5 | version 2 | lock 0.0ms | invalidate 4.6ms | write 4.8ms | sync 11.8ms | invalidate again 4.2ms | total 25.6ms
+[CATALOG-PRIMARY] Info requested for book 5
+[CATALOG-PRIMARY] Info requested for book 5
+[CATALOG-PRIMARY] Info requested for book 7
+[CATALOG-PRIMARY] WRITE book 7 | price 25.0 | quantity 4 | version 1 | lock 0.0ms | invalidate 3.5ms | write 3.9ms | sync 7.8ms | invalidate again 3.2ms | total 18.7ms
+[CATALOG-PRIMARY] Info requested for book 7
+[CATALOG-PRIMARY] WRITE book 7 | price 25.0 | quantity 3 | version 2 | lock 0.0ms | invalidate 4.8ms | write 39.8ms | sync 15.6ms | invalidate again 5.1ms | total 65.7ms
+[CATALOG-PRIMARY] WRITE book 7 | price 25.0 | quantity 2 | version 3 | lock 0.0ms | invalidate 5.7ms | write 38.9ms | sync 16.5ms | invalidate again 7.5ms | total 69.0ms
+[CATALOG-PRIMARY] Info requested for book 7
+[CATALOG-PRIMARY] WRITE book 7 | price 25.0 | quantity 1 | version 4 | lock 0.0ms | invalidate 3.8ms | write 37.4ms | sync 12.7ms | invalidate again 4.5ms | total 58.7ms
+[CATALOG-PRIMARY] WRITE book 7 | price 25.0 | quantity 0 | version 5 | lock 0.0ms | invalidate 3.6ms | write 41.3ms | sync 16.9ms | invalidate again 6.5ms | total 68.6ms
+[CATALOG-PRIMARY] Info requested for book 7
+[CATALOG-PRIMARY] WRITE book 7 | price 25.0 | quantity 5 | version 6 | lock 0.0ms | invalidate 3.7ms | write 38.9ms | sync 14.5ms | invalidate again 5.6ms | total 63.1ms
+
+== catalog2 ==
+[CATALOG-REPLICA] Search topic: undergraduate school | Results: 4
+[CATALOG-REPLICA] REPLICATE book 5 | price 40.0 | quantity 4 | version 1 | applied | 9.2ms
+[CATALOG-REPLICA] Info requested for book 5
+[CATALOG-REPLICA] REPLICATE book 5 | price 40.0 | quantity 5 | version 2 | applied | 6.5ms
+[CATALOG-REPLICA] Forwarded PUT /update/5 to primary | status 200 | 31.8ms
+[CATALOG-REPLICA] Info requested for book 5
+[CATALOG-REPLICA] Info requested for book 7
+[CATALOG-REPLICA] REPLICATE book 7 | price 25.0 | quantity 4 | version 1 | applied | 4.4ms
+[CATALOG-REPLICA] Forwarded POST /decrement/7 to primary | status 200 | 22.4ms
+[CATALOG-REPLICA] REPLICATE book 7 | price 25.0 | quantity 3 | version 2 | applied | 7.4ms
+[CATALOG-REPLICA] Info requested for book 7
+[CATALOG-REPLICA] REPLICATE book 7 | price 25.0 | quantity 2 | version 3 | applied | 8.1ms
+[CATALOG-REPLICA] Forwarded POST /decrement/7 to primary | status 200 | 76.9ms
+[CATALOG-REPLICA] REPLICATE book 7 | price 25.0 | quantity 1 | version 4 | applied | 6.2ms
+[CATALOG-REPLICA] Info requested for book 7
+[CATALOG-REPLICA] REPLICATE book 7 | price 25.0 | quantity 0 | version 5 | applied | 9.9ms
+[CATALOG-REPLICA] Forwarded POST /decrement/7 to primary | status 200 | 73.3ms
+[CATALOG-REPLICA] Book 99 not found
+[CATALOG-REPLICA] REPLICATE book 7 | price 25.0 | quantity 5 | version 6 | applied | 8.0ms
+
+== order1 ==
+[ORDER] Purchase request for book 5
+[ORDER] bought book How to finish Project 3 on time (order 35e1ed2d-a9c6-4204-b8ef-20a8b8648d89) | decrement 71.9ms | record 9.0ms | sync 16.0ms | total 100.7ms
+[ORDER] REPLICATE received 1 orders | new 1
+[ORDER] Purchase request for book 7
+[ORDER] bought book Spring in the Pioneer Valley (order e0ac277b-23d6-4ac9-9d09-102549a83529) | decrement 70.3ms | record 6.5ms | sync 12.1ms | total 93.5ms
+[ORDER] REPLICATE received 1 orders | new 1
+[ORDER] Purchase request for book 7
+[ORDER] bought book Spring in the Pioneer Valley (order df25d693-3fbd-4ffd-a8c1-a554c58526f7) | decrement 61.9ms | record 5.1ms | sync 10.2ms | total 80.9ms
+[ORDER] REPLICATE received 1 orders | new 1
+[ORDER] Purchase request for book 7
+[ORDER] Book 7 out of stock
+
+== order2 ==
+[ORDER] REPLICATE received 1 orders | new 1
+[ORDER] Purchase request for book 7
+[ORDER] bought book Spring in the Pioneer Valley (order 9ed712b8-32d6-4861-a7e5-6f2d03b8926d) | decrement 25.0ms | record 4.7ms | sync 7.9ms | total 41.1ms
+[ORDER] REPLICATE received 1 orders | new 1
+[ORDER] Purchase request for book 7
+[ORDER] bought book Spring in the Pioneer Valley (order 52ec7c5c-c22b-432d-8b0c-1052a3e3a4f0) | decrement 82.4ms | record 7.6ms | sync 12.5ms | total 108.9ms
+[ORDER] REPLICATE received 1 orders | new 1
+[ORDER] Purchase request for book 7
+[ORDER] bought book Spring in the Pioneer Valley (order d40e0eb7-ca69-49b3-8867-7c4343dab167) | decrement 77.3ms | record 10.0ms | sync 14.0ms | total 104.7ms
