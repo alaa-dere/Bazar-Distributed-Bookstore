@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 232" font-family="sans-serif" font-size="14">
+<rect width="100%" height="100%" fill="white"/>
+<text x="12" y="24">Mean latency (ms)</text>
+<text x="220" y="24" fill="#1565c0">Cache on</text>
+<text x="340" y="24" fill="#b45309">Cache off</text>
+<text x="12" y="67">purchase</text>
+<rect x="220" y="42" width="437.96" height="17" fill="#1565c0"/><text x="663.9628867312535" y="56">67.140</text>
+<rect x="220" y="63" width="446.24" height="17" fill="#b45309"/><text x="672.2433376083445" y="77">68.409</text>
+<text x="12" y="127">order1</text>
+<rect x="220" y="102" width="420.93" height="17" fill="#1565c0"/><text x="646.9257734625073" y="116">64.528</text>
+<rect x="220" y="123" width="441.88" height="17" fill="#b45309"/><text x="667.8849944237841" y="137">67.741</text>
+<text x="12" y="187">order2</text>
+<rect x="220" y="162" width="455.00" height="17" fill="#1565c0"/><text x="681.0" y="176">69.752</text>
+<rect x="220" y="183" width="450.60" height="17" fill="#b45309"/><text x="676.601680792905" y="197">69.077</text>
+</svg>

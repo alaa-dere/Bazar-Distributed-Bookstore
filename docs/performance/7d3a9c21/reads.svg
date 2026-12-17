@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 412" font-family="sans-serif" font-size="14">
+<rect width="100%" height="100%" fill="white"/>
+<text x="12" y="24">Mean latency (ms)</text>
+<text x="220" y="24" fill="#1565c0">Cache on</text>
+<text x="340" y="24" fill="#b45309">Cache off</text>
+<text x="12" y="67">all info</text>
+<rect x="220" y="42" width="325.67" height="17" fill="#1565c0"/><text x="551.669150384673" y="56">14.143</text>
+<rect x="220" y="63" width="398.66" height="17" fill="#b45309"/><text x="624.6578603586297" y="77">17.312</text>
+<text x="12" y="127">repeated info</text>
+<rect x="220" y="102" width="267.18" height="17" fill="#1565c0"/><text x="493.18435627948907" y="116">11.603</text>
+<rect x="220" y="123" width="455.00" height="17" fill="#b45309"/><text x="681.0" y="137">19.759</text>
+<text x="12" y="187">search</text>
+<rect x="220" y="162" width="355.22" height="17" fill="#1565c0"/><text x="581.2225890662031" y="176">15.426</text>
+<rect x="220" y="183" width="423.66" height="17" fill="#b45309"/><text x="649.662685413217" y="197">18.398</text>
+<text x="12" y="247">invalidate</text>
+<rect x="220" y="222" width="238.98" height="17" fill="#1565c0"/><text x="464.9807539619445" y="236">10.378</text>
+<rect x="220" y="243" width="334.16" height="17" fill="#b45309"/><text x="560.1576886096294" y="257">14.511</text>
+<text x="12" y="307">after invalidation</text>
+<rect x="220" y="282" width="387.62" height="17" fill="#1565c0"/><text x="613.6220007643724" y="296">16.833</text>
+<rect x="220" y="303" width="363.74" height="17" fill="#b45309"/><text x="589.7380180927316" y="317">15.796</text>
+<text x="12" y="367">after purchase</text>
+<rect x="220" y="342" width="322.20" height="17" fill="#1565c0"/><text x="548.2010941101578" y="356">13.992</text>
+<rect x="220" y="363" width="377.24" height="17" fill="#b45309"/><text x="603.2355629831575" y="377">16.382</text>
+</svg>

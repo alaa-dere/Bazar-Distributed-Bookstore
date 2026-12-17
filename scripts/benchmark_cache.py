@@ -1,187 +1,320 @@
-#!/usr/bin/env python3
-"""Bazar.com Lab 2: read-only HTTP cache benchmark (stdlib only).
-
-Run separately with frontend CACHE_ENABLED=true and CACHE_ENABLED=false.
-Do not run while other clients are writing: benchmark is not a consistency test.
-"""
-from __future__ import annotations
-
+"""Sequential Lab 2 experiment. Only runs against fresh benchmark projects."""
 import argparse
 import csv
 import json
 import math
+import re
+import secrets
 import statistics
+import subprocess
 import time
-from datetime import datetime, timezone
+from collections import defaultdict
+from http.client import HTTPConnection
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
-from xml.sax.saxutils import escape
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVICES = ("frontend", "catalog1", "catalog2", "order1", "order2")
+PORTS = dict(zip(SERVICES, range(15500, 15505)))
+INFO = "/info/2"
+CASES = ("repeated_info", "search", "invalidate", "after_invalidation",
+         "purchase", "after_purchase")
+MODES = ("on", "off")
 
 
-def call(base: str, path: str, method: str = 'GET', timeout: float = 8.0):
-    req = Request(base.rstrip('/') + path, method=method)
-    start = time.perf_counter_ns()
+def require(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+
+
+def docker(*args):
+    return subprocess.check_output(["docker", *args], cwd=ROOT, text=True).strip()
+
+
+def validate(config, project, existing):
+    require(re.fullmatch(r"bazarbench_[0-9a-f]{8}_(on|off)", project)
+            and config["name"] == project, "Unsafe project")
+    require(set(config["services"]) == set(SERVICES), "Unexpected services")
+    volumes = config["volumes"]
+    require(set(volumes) == {s + "_data" for s in SERVICES[1:]}, "Unexpected volumes")
+    for key, spec in volumes.items():
+        name = project + "_" + key
+        require(spec == {"name": name} and name not in existing,
+                f"Unsafe or existing volume {name}")
+    network = config["networks"]["default"]
+    require(network["name"] == project + "_default" and not network.get("external"),
+            "Shared network")
+    for name, service in config["services"].items():
+        mounts = service.get("volumes", [])
+        expected = [] if name == "frontend" else [("volume", name + "_data", "/data")]
+        require([(v["type"], v["source"], v["target"]) for v in mounts] == expected,
+                f"Unsafe mounts on {name}")
+        require(set(service["networks"]) == {"default"}, "Unexpected network")
+        port, = service["ports"]
+        require(port["host_ip"] == "127.0.0.1" and int(port["published"]) == PORTS[name],
+                f"Unexpected binding for {name}")
+
+
+def check_orders(previous, first, second, title):
+    require(first == second and len(first) == len(previous) + 1,
+            "Order replicas disagree or wrong order count")
+    current = {row["id"]: row for row in first}
+    require(len(current) == len(first) and all(current.get(k) == v for k, v in previous.items()),
+            "Duplicate or changed order")
+    new_id, = current.keys() - previous.keys()
+    row = current[new_id]
+    require(new_id and row["status"] == "success" and row["book_id"] == 2
+            and row["book_title"] == title, "Unexpected new order")
+    return current, new_id
+
+
+class Trial:
+    def __init__(self, mode, rows):
+        self.mode = mode
+        self.rows = rows
+        self.round = self.cycle = 0
+
+    def request(self, case, path, method="GET", service="frontend", data=None):
+        row = dict(mode=self.mode, round=self.round, cycle=self.cycle, case=case,
+                   service=service, method=method, path=path, status="", ms="",
+                   cache="", quantity="", order_id="", replica="", error="")
+        self.rows.append(row)
+        conn = HTTPConnection("127.0.0.1", PORTS[service], timeout=20)
+        body = json.dumps(data) if data else None
+        start = time.perf_counter_ns()
+        try:
+            conn.request(method, path, body, {"Content-Type": "application/json"} if body else {})
+            response = conn.getresponse()
+            row["status"] = response.status
+            payload = response.read()
+        finally:
+            row["ms"] = (time.perf_counter_ns() - start) / 1e6
+            conn.close()
+        require(response.status == 200, f"HTTP {response.status} {payload[:200]!r}")
+        result = json.loads(payload)
+        if isinstance(result, dict):
+            row["quantity"] = result.get("quantity", "")
+        return result
+
+    def stock(self, expected):
+        books = [self.request("stock", INFO, service=s) for s in SERVICES[1:3]]
+        require(books[0] == books[1] and books[0]["quantity"] == expected,
+                f"Expected stock {expected}, got {books}")
+        return books[0]
+
+    def orders(self):
+        return [self.request("orders", "/internal/orders", service=s) for s in SERVICES[3:]]
+
+    def counters(self):
+        return self.request("counters", "/cache/stats")
+
+    def info(self, case, book, expected, before=None):
+        if before is None:
+            before = self.counters()
+        result = self.request(case, INFO)
+        sample = self.rows[-1]
+        require(result == book, f"Stale or incorrect {case}: expected {book}, got {result}")
+        after = self.counters()
+        outcome = expected if self.mode == "on" else "bypass"
+        for key in ("hits", "misses"):
+            require(after[key] - before[key] == int(key == outcome),
+                    f"Expected {outcome} for {case}, got {before} -> {after}")
+        sample["cache"] = outcome
+
+    def measure(self, warmup, rounds, requests):
+        require(self.orders() == [[], []], "Nonempty order database")
+        self.stock(5)
+        count = warmup + rounds * requests
+        self.request("prepare", "/update/2", "PUT", "catalog1", {"quantity_delta": count})
+        book = self.stock(5 + count)
+        self.info("prime", book, "misses")
+        previous = {}
+        for r in range(rounds + 1):
+            self.round = r
+            for i in range(warmup if r == 0 else requests):
+                self.cycle = i + 1
+                self.info("repeated_info", book, "hits")
+                results = self.request("search", "/search/distributed%20systems")
+                require({"id": 2, "title": book["title"]} in results, "Unexpected search")
+                before = self.counters()
+                ack = self.request("invalidate", "/cache/invalidate/2", "POST")
+                require(ack == {"status": "invalidated", "book_id": 2}, "Bad invalidation")
+                self.info("after_invalidation", book, "misses", before)
+                before = self.counters()
+                result = self.request("purchase", "/purchase/2", "POST")
+                purchase = self.rows[-1]
+                require(result.get("status") == "success" and result.get("book_id") == 2
+                        and result.get("title") == book["title"], f"Failed purchase {result}")
+                book["quantity"] -= 1
+                self.info("after_purchase", book, "misses", before)
+                self.stock(book["quantity"])
+                previous, purchase["order_id"] = check_orders(previous, *self.orders(), book["title"])
+
+
+def verify_rotation(rows, logs):
+    targets = re.findall(r"Order replica: http://(order\d+):5002 endpoint: /purchase/2", logs)
+    purchases = [row for row in rows if row["case"] == "purchase"]
+    require(targets == [SERVICES[3 + i % 2] for i in range(len(purchases))],
+            f"Order routing mismatch: {targets}")
+    for row, target in zip(purchases, targets):
+        row["replica"] = target
+
+
+def experiment(project, mode, args, rows):
+    cmd = ["compose", "-p", project, "-f", "docker-compose.yml",
+           "-f", f"scripts/cache-{mode}.compose.yml", "-f", "scripts/benchmark.compose.yml"]
+    config = json.loads(docker(*cmd, "config", "--format", "json"))
+    validate(config, project, docker("volume", "ls", "-q").splitlines())
+    require(not docker(*cmd, "ps", "-aq") and
+            project + "_default" not in docker("network", "ls", "--format", "{{.Name}}").splitlines(),
+            "Project already exists")
+    print(project, SERVICES, [v["name"] for v in config["volumes"].values()], flush=True)
     try:
-        with urlopen(req, timeout=timeout) as resp:
-            payload = resp.read()
-            status = resp.status
-    except HTTPError as exc:
-        raise RuntimeError(f'{method} {path} returned HTTP {exc.code}: {exc.read()[:200]!r}') from exc
-    except URLError as exc:
-        raise RuntimeError(f'{method} {path} failed: {exc}') from exc
-    elapsed_ms = (time.perf_counter_ns() - start) / 1_000_000
-    if status != 200:
-        raise RuntimeError(f'{method} {path} returned unexpected HTTP {status}')
-    return elapsed_ms, json.loads(payload)
+        docker(*cmd, "up", "-d", "--build", "--wait", "--wait-timeout", "150")
+        actual = docker(*cmd, "exec", "-T", "frontend", "printenv", "CACHE_ENABLED")
+        require(actual == ("true" if mode == "on" else "false"), "Wrong CACHE_ENABLED")
+        Trial(mode, rows).measure(args.warmup, args.rounds, args.requests)
+        logs = docker(*cmd, "logs", "--no-color", "frontend")
+        verify_rotation(rows, logs)
+    finally:
+        docker(*cmd, "down", "--volumes", "--rmi", "local")
 
 
 def stats(values):
     ordered = sorted(values)
-    return {
-        'n': len(values),
-        'avg_ms': round(statistics.mean(values), 3),
-        'median_ms': round(statistics.median(values), 3),
-        'p95_ms': round(ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)], 3),
-        'min_ms': round(ordered[0], 3),
-        'max_ms': round(ordered[-1], 3),
-    }
+    return dict(n=len(values), avg_ms=statistics.mean(values),
+                median_ms=statistics.median(values),
+                p95_ms=ordered[math.ceil(.95 * len(values)) - 1],
+                min_ms=ordered[0], max_ms=ordered[-1])
 
 
-def render_comparison(output: Path):
-    summaries = {}
-    for mode in ('enabled', 'disabled'):
-        file = output / f'summary_{mode}.json'
-        if file.exists():
-            summaries[mode] = json.loads(file.read_text(encoding='utf-8'))
-    if len(summaries) != 2:
-        return
+def summarize(rows):
+    groups = defaultdict(list)
+    for row in rows:
+        if not row["round"] or row["case"] not in CASES:
+            continue
+        require(row["status"] == 200 and not row["error"], "Invalid sample")
+        case = row["case"]
+        groups[case].append(row["ms"])
+        if row["cache"]:
+            groups["all_info"].append(row["ms"])
+            if row["cache"] != "bypass":
+                groups[row["cache"]].append(row["ms"])
+        if case == "purchase":
+            require(row["order_id"] and row["replica"], "Unverified purchase")
+            groups[row["replica"]].append(row["ms"])
+    return {k: stats(v) for k, v in groups.items()}
 
-    modes = ('enabled', 'disabled')
-    kinds = ('repeated_info', 'invalidated_info', 'search')
-    lines = [
-        '# Bazar Lab 2: Cache Benchmark', '',
-        '## Experimental conditions',
-        '',
-        '| Setting | Cache enabled | Cache disabled |',
-        '|---|---|---|',
-    ]
-    for label, key in [('Requests per case', 'requests'), ('Book ID', 'book_id'), ('Base URL', 'base_url')]:
-        lines.append(f'| {label} | {summaries["enabled"][key]} | {summaries["disabled"][key]} |')
-    lines.extend(['', '## Response times', '', '| Request | Cache enabled avg (ms) | Cache disabled avg (ms) | Speedup (disabled/enabled) |', '|---|---:|---:|---:|'])
-    for kind in kinds:
-        on = summaries['enabled']['cases'][kind]['avg_ms']
-        off = summaries['disabled']['cases'][kind]['avg_ms']
-        lines.append(f'| {kind} | {on:.3f} | {off:.3f} | {off / on:.2f}x |' if on > 0 else f'| {kind} | {on:.3f} | {off:.3f} | N/A |')
-    lines += [
-        '',
-        '## Methodology and limitations',
-        '',
-        '- `repeated_info`: repeated GET /info/<book_id> after priming (HITs when caching is enabled).',
-        '- `invalidated_info`: POST invalidate before each GET; only the GET latency is included in this column.',
-        '- `search`: GET /search/<topic>; not cached by the current frontend implementation.',
-        '- Invalidation overhead is reported separately in each mode summary JSON.',
-        '- Tests are sequential and client-side; these measurements exclude concurrent-load and buy-request benchmarks.',
-        '- The runner cannot verify the actual Docker CACHE_ENABLED setting. Confirm the container configuration and cache logs.',
-        '- Runs happen at different times and can be influenced by system load, warm-up, OS/Docker scheduling and network noise.',
-        '- Run several trials, report variability, and use synchronized replicas for later purchase/consistency experiments.',
-    ]
-    (output / 'comparison.md').write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
-    palette = ('#2563eb', '#d97706')
-    labels = [('repeated_info', 'Repeated info'), ('invalidated_info', 'Info after invalidation'), ('search', 'Search')]
-    maximum = max(summaries[m]['cases'][k]['avg_ms'] for m in modes for k, _ in labels)
-    maximum = max(0.001, maximum)
-    w, h, left, chart_w = 860, 320, 220, 580
-    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">',
+def compare(summary):
+    result = {}
+    for case in ("all_info", *CASES):
+        on, off = [summary[m][case] for m in MODES]
+        require(on["n"] == off["n"], "Unequal workloads")
+        ratio = off["avg_ms"] / on["avg_ms"]
+        result[case] = dict(speedup=ratio, improvement_pct=100 * (1 - 1 / ratio))
+    return result
+
+
+def chart(output, summary, cases, name):
+    height = 52 + 60 * len(cases)
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 {height}" '
+           'font-family="sans-serif" font-size="14">',
            '<rect width="100%" height="100%" fill="white"/>',
-           '<text x="24" y="28" font-size="18" font-family="Arial" fill="#111827">Bazar.com — average GET latency (ms)</text>']
-    for i, (key, label) in enumerate(labels):
-        y = 67 + i * 78
-        svg.append(f'<text x="12" y="{y+20}" font-family="Arial" font-size="13" fill="#111827">{escape(label)}</text>')
-        for j, mode in enumerate(modes):
-            value = summaries[mode]['cases'][key]['avg_ms']
-            bar_w = max(1, chart_w * value / maximum)
-            yy = y + j * 29
-            svg.extend([f'<rect x="{left}" y="{yy}" width="{bar_w:.1f}" height="20" fill="{palette[j]}" rx="3"/>',
-                        f'<text x="{min(left+bar_w+7, w-62):.1f}" y="{yy+15}" font-family="Arial" font-size="12" fill="#111827">{value:.2f}</text>'])
-    svg.extend(['<rect x="220" y="294" width="13" height="13" fill="#2563eb"/>',
-                '<text x="239" y="305" font-family="Arial" font-size="12">Cache enabled</text>',
-                '<rect x="365" y="294" width="13" height="13" fill="#d97706"/>',
-                '<text x="384" y="305" font-family="Arial" font-size="12">Cache disabled</text>', '</svg>'])
-    (output / 'comparison.svg').write_text('\n'.join(svg), encoding='utf-8')
+           '<text x="12" y="24">Mean latency (ms)</text>',
+           '<text x="220" y="24" fill="#1565c0">Cache on</text>',
+           '<text x="340" y="24" fill="#b45309">Cache off</text>']
+    peak = max(summary[m][c]["avg_ms"] for m in MODES for c in cases)
+    for i, case in enumerate(cases):
+        y = 42 + i * 60
+        svg.append(f'<text x="12" y="{y+25}">{case.replace("_", " ")}</text>')
+        for mode, color in zip(MODES, ("#1565c0", "#b45309")):
+            value = summary[mode][case]["avg_ms"]
+            width = 455 * value / peak
+            svg.append(f'<rect x="220" y="{y}" width="{width:.2f}" height="17" fill="{color}"/>'
+                       f'<text x="{226+width}" y="{y+14}">{value:.3f}</text>')
+            y += 21
+    (output / name).write_text("\n".join(svg + ["</svg>"]), encoding="utf8")
+
+
+def report(output, samples, args):
+    summary = {m: summarize(samples[m]) for m in MODES}
+    comparison = compare(summary)
+    per_round = {m: [summarize([s for s in samples[m] if s["round"] == r])
+                     for r in range(1, args.rounds + 1)] for m in MODES}
+    result = dict(settings=vars(args), pooled=summary, rounds=per_round, comparison=comparison)
+    (output / "summary.json").write_text(json.dumps(result, indent=2), encoding="utf8")
+    chart(output, summary, ["all_info", *CASES[:4], "after_purchase"], "reads.svg")
+    chart(output, summary, ["purchase", "order1", "order2"], "purchases.svg")
+    lines = ["# Bazar Lab 2 performance", "", "## Method", "",
+             f"Run `{output.name}`. Two fresh five-service Compose projects, cache on then off "
+             "(verified with printenv and cache counters). Each ran one priming read, "
+             f"{args.warmup} excluded warm-up cycles and {args.rounds} sequential rounds of "
+             f"{args.requests} cycles. Book 2 started at {5+args.warmup+args.rounds*args.requests} copies.",
+             "", "Each cycle repeated GET /info/2, searched for distributed systems, invalidated "
+             "book 2, read it again, bought one copy via the Frontend and read it again. "
+             "All info pools these three reads. With caching on, the repeated read hit and both "
+             "post-event reads missed. Disabled reads bypassed the cache. Counter checks, stock "
+             "checks and order history checks were timed separately and excluded.",
+             "", "## Results", "", "Pooled milliseconds, nearest-rank p95. Order rows group "
+             "Frontend purchase latency by logged destination. Subgroups overlap totals.", "",
+             "| Cache | Case | n | Mean | Median | p95 | Min | Max |",
+             "|---|---|---:|---:|---:|---:|---:|---:|"]
+    for mode in MODES:
+        for case, values in summary[mode].items():
+            lines.append(f"| {mode} | {case} | {values['n']} | " +
+                         " | ".join(f"{v:.3f}" for k, v in values.items() if k != "n") + " |")
+    lines += ["", "## Comparison", "", "Mean reduction = 100 × (off − on) / off. "
+              "Speedup = off / on. Negative reductions indicate slower responses with caching.",
+              "", "| Case | Reduction | Speedup |", "|---|---:|---:|"]
+    for case, v in comparison.items():
+        lines.append(f"| {case} | {v['improvement_pct']:.2f}% | {v['speedup']:.2f}× |")
+    lines += ["", "![Reads and invalidation](reads.svg)", "", "![Purchases](purchases.svg)",
+              "", "## Observations and limits", "",
+              f"Repeated reads ran at {comparison['repeated_info']['speedup']:.2f}× the uncached rate "
+              f"by mean latency. Including both refills gave {comparison['all_info']['speedup']:.2f}×. "
+              "Every purchase alternated between Order services. Both catalogs showed the expected "
+              "decrement, the first Frontend book read returned fresh stock and both order histories "
+              "contained the same new successful order at check time.",
+              "", "Client timings include loopback TCP connection through response body, Docker "
+              "and service work. They do not isolate replication overhead. Fixed mode order, "
+              "host load, verification traffic and the one-book hit fraction limit generalization. "
+              "Sequential checks cannot establish strong consistency, concurrent throughput or "
+              "behavior during failures. See summary.json for individual rounds and raw_*.csv "
+              "for request status and timing. Round zero covers setup and warm-up."]
+    (output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf8")
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Benchmark Bazar frontend caching using only read requests')
-    parser.add_argument('--base-url', default='http://localhost:5000')
-    parser.add_argument('--mode', choices=('enabled', 'disabled'), required=True,
-                        help='Label for the Docker CACHE_ENABLED setting; this script cannot change it')
-    parser.add_argument('--requests', type=int, default=100)
-    parser.add_argument('--book-id', type=int, default=2)
-    parser.add_argument('--topic', default='distributed systems')
-    parser.add_argument('--output', default='docs/performance')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--requests", type=int, default=20, help="cycles per round")
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--warmup", type=int, default=5)
+    parser.add_argument("--run-id", default=secrets.token_hex(4))
     args = parser.parse_args()
-    if args.requests < 5 or args.book_id < 1:
-        parser.error('--requests must be >=5 and --book-id must be >=1')
-    output = Path(args.output)
-    output.mkdir(parents=True, exist_ok=True)
-    from urllib.parse import quote
-    info = f'/info/{args.book_id}'
-    invalid = f'/cache/invalidate/{args.book_id}'
-    search = '/search/' + quote(args.topic, safe='')
-    base = args.base_url.rstrip('/')
-
-    call(base, '/health')
-    _, book = call(base, info)
-    if not isinstance(book, dict) or 'title' not in book:
-        raise RuntimeError('Unexpected /info JSON; refusing benchmark')
-    call(base, search)
-    print(f'Book: {book["title"]} | Mode label: {args.mode} | Requests/case: {args.requests}')
-    print('IMPORTANT: verify Docker frontend CACHE_ENABLED matches the mode label.')
-
-    # Warm-up requests are excluded from measurements.
-    for _ in range(8):
-        call(base, info)
-        call(base, search)
-
-    rows = []
-    cases = {}
-    for kind in ('repeated_info', 'invalidated_info', 'search'):
-        latencies = []
-        invalidation_latencies = []
-        for i in range(args.requests):
-            if kind == 'invalidated_info':
-                cost, _ = call(base, invalid, method='POST')
-                invalidation_latencies.append(cost)
-            path = search if kind == 'search' else info
-            elapsed, result = call(base, path)
-            if kind == 'repeated_info' and result.get('title') != book['title']:
-                raise RuntimeError('Unexpected book data during benchmark')
-            latencies.append(elapsed)
-            rows.append({'mode': args.mode, 'case': kind, 'request': i+1, 'latency_ms': f'{elapsed:.4f}'})
-        cases[kind] = stats(latencies)
-        if invalidation_latencies:
-            cases[kind]['invalidation_overhead_ms'] = stats(invalidation_latencies)
-        print(f'  {kind}: avg={cases[kind]["avg_ms"]:.3f} ms, p95={cases[kind]["p95_ms"]:.3f} ms')
-    summary = {
-        'timestamp_utc': datetime.now(timezone.utc).isoformat(),
-        'mode_label': args.mode,
-        'base_url': base,
-        'book_id': args.book_id,
-        'requests': args.requests,
-        'cases': cases,
-    }
-    with (output / f'raw_{args.mode}.csv').open('w', newline='', encoding='utf-8') as handle:
-        writer = csv.DictWriter(handle, fieldnames=['mode', 'case', 'request', 'latency_ms'])
-        writer.writeheader()
-        writer.writerows(rows)
-    (output / f'summary_{args.mode}.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
-    render_comparison(output)
-    print(f'Wrote results to {output.resolve()}')
-    if (output / 'comparison.md').exists():
-        print('Comparison written: comparison.md and comparison.svg')
+    if min(args.requests, args.rounds) < 2 or args.warmup < 1 or not re.fullmatch(
+            "[0-9a-f]{8}", args.run_id):
+        parser.error("Need >=2 cycles and rounds, >=1 warm-up and eight lowercase hex digits")
+    output = ROOT / "docs" / "performance" / args.run_id
+    output.mkdir(parents=True, exist_ok=False)
+    samples = {}
+    for mode in MODES:
+        rows = samples[mode] = []
+        try:
+            experiment(f"bazarbench_{args.run_id}_{mode}", mode, args, rows)
+        except Exception as exc:
+            if rows:
+                rows[-1]["error"] = str(exc)
+            (output / "failure.txt").write_text(str(exc), encoding="utf8")
+            raise
+        finally:
+            if rows:
+                with (output / f"raw_{mode}.csv").open("x", newline="", encoding="utf8") as f:
+                    writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+                    writer.writeheader()
+                    writer.writerows(rows)
+    report(output, samples, args)
+    print(output / "report.md")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
