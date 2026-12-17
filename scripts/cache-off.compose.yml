@@ -1,0 +1,4 @@
+services:
+  frontend:
+    environment:
+      CACHE_ENABLED: "false"

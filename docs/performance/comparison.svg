@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="320" viewBox="0 0 860 320">
+<rect width="100%" height="100%" fill="white"/>
+<text x="24" y="28" font-size="18" font-family="Arial" fill="#111827">Bazar.com — average GET latency (ms)</text>
+<text x="12" y="87" font-family="Arial" font-size="13" fill="#111827">Repeated info</text>
+<rect x="220" y="67" width="273.1" height="20" fill="#2563eb" rx="3"/>
+<text x="500.1" y="82" font-family="Arial" font-size="12" fill="#111827">7.98</text>
+<rect x="220" y="96" width="580.0" height="20" fill="#d97706" rx="3"/>
+<text x="798.0" y="111" font-family="Arial" font-size="12" fill="#111827">16.94</text>
+<text x="12" y="165" font-family="Arial" font-size="13" fill="#111827">Info after invalidation</text>
+<rect x="220" y="145" width="427.0" height="20" fill="#2563eb" rx="3"/>
+<text x="654.0" y="160" font-family="Arial" font-size="12" fill="#111827">12.47</text>
+<rect x="220" y="174" width="328.2" height="20" fill="#d97706" rx="3"/>
+<text x="555.2" y="189" font-family="Arial" font-size="12" fill="#111827">9.59</text>
+<text x="12" y="243" font-family="Arial" font-size="13" fill="#111827">Search</text>
+<rect x="220" y="223" width="424.5" height="20" fill="#2563eb" rx="3"/>
+<text x="651.5" y="238" font-family="Arial" font-size="12" fill="#111827">12.40</text>
+<rect x="220" y="252" width="337.2" height="20" fill="#d97706" rx="3"/>
+<text x="564.2" y="267" font-family="Arial" font-size="12" fill="#111827">9.85</text>
+<rect x="220" y="294" width="13" height="13" fill="#2563eb"/>
+<text x="239" y="305" font-family="Arial" font-size="12">Cache enabled</text>
+<rect x="365" y="294" width="13" height="13" fill="#d97706"/>
+<text x="384" y="305" font-family="Arial" font-size="12">Cache disabled</text>
+</svg>

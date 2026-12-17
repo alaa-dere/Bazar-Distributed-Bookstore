@@ -5,21 +5,27 @@ Forwards POST /purchase/<id> to the Order Service and returns its
 JSON reply and HTTP status to the client.
 """
 
-import os
 import requests
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, current_app, jsonify
+
+if __package__:
+    from .load_balancer import RoundRobin
+else:
+    from load_balancer import RoundRobin
 
 order_blueprint = Blueprint("order", __name__)
-
-ORDER_URL = os.getenv(
-    "ORDER_URL",
-    "http://localhost:5002"
-)
 
 # The order service calls the catalog up to three times with a 5 second
 # timeout each, so we wait longer than that before giving up on it.
 ORDER_TIMEOUT = 15
+
+
+@order_blueprint.record_once
+def init_order(state):
+    state.app.extensions["order_pool"] = RoundRobin.from_env(
+        "ORDER", "http://localhost:5002"
+    )
 
 
 def forward_order_request(endpoint):
@@ -34,9 +40,11 @@ def forward_order_request(endpoint):
         by the order service, or 504 on timeout, or 503 if the order
         service cannot be reached or does not reply with JSON.
     """
+    replica = current_app.extensions["order_pool"].select()
+    print(f"[FRONTEND] Order replica: {replica} endpoint: {endpoint}", flush=True)
     try:
         response = requests.post(
-            f"{ORDER_URL}{endpoint}",
+            f"{replica}{endpoint}",
             timeout=ORDER_TIMEOUT
         )
 
@@ -78,4 +86,8 @@ def purchase_book(item_id):
     """
     print(f"[FRONTEND] Purchase request for book {item_id}", flush=True)
 
-    return forward_order_request(f"/purchase/{item_id}")
+    response, status = forward_order_request(f"/purchase/{item_id}")
+    cache = current_app.extensions.get("book_cache")
+    if status == 200 and cache is not None:
+        cache.invalidate(item_id)
+    return response, status
