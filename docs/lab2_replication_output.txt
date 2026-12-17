@@ -1,0 +1,158 @@
+Bazar Lab 2 replication smoke test, 2026-12-16T20:31:01+00:00
+
+========================================================================
+1. All five services are healthy
+========================================================================
+CHECK PASS: all 5 services healthy
+$ docker compose ps
+NAME                                     IMAGE                                  COMMAND           SERVICE    CREATED              STATUS                        PORTS
+bazar-distributed-bookstore-catalog1-1   bazar-distributed-bookstore-catalog1   "python app.py"   catalog1   About a minute ago   Up About a minute (healthy)   0.0.0.0:5001->5001/tcp, [::]:5001->5001/tcp
+bazar-distributed-bookstore-catalog2-1   bazar-distributed-bookstore-catalog2   "python app.py"   catalog2   About a minute ago   Up 40 seconds (healthy)       0.0.0.0:5011->5001/tcp, [::]:5011->5001/tcp
+bazar-distributed-bookstore-frontend-1   bazar-distributed-bookstore-frontend   "python app.py"   frontend   About a minute ago   Up About a minute (healthy)   0.0.0.0:5000->5000/tcp, [::]:5000->5000/tcp
+bazar-distributed-bookstore-order1-1     bazar-distributed-bookstore-order1     "python app.py"   order1     About a minute ago   Up About a minute (healthy)   0.0.0.0:5002->5002/tcp, [::]:5002->5002/tcp
+bazar-distributed-bookstore-order2-1     bazar-distributed-bookstore-order2     "python app.py"   order2     About a minute ago   Up About a minute (healthy)   0.0.0.0:5012->5002/tcp, [::]:5012->5002/tcp
+
+========================================================================
+2. Info for book 2 twice through the frontend: MISS, then HIT
+========================================================================
+> POST http://localhost:5000/cache/invalidate/2
+< 200 {"book_id": 2, "status": "invalidated"}
+> GET http://localhost:5000/cache/stats
+< 200 {"hits": 1, "invalidations": 16, "misses": 2}
+> GET http://localhost:5000/info/2
+< 200 {"price": 50.0, "quantity": 3, "title": "RPCs for Noobs"}
+> GET http://localhost:5000/info/2
+< 200 {"price": 50.0, "quantity": 3, "title": "RPCs for Noobs"}
+> GET http://localhost:5000/cache/stats
+< 200 {"hits": 2, "invalidations": 16, "misses": 3}
+$ docker compose logs --no-color --timestamps --since 2026-12-16T20:31:01Z frontend  (sorted by time; only [SERVICE] lines containing 'CACHE')
+frontend-1 | 20:31:02.282 [FRONTEND] CACHE INVALIDATE book 2
+frontend-1 | 20:31:02.291 [FRONTEND] CACHE MISS book 2
+frontend-1 | 20:31:02.296 [FRONTEND] CACHE STORE book 2
+frontend-1 | 20:31:02.299 [FRONTEND] CACHE HIT book 2
+CHECK PASS: first read MISS, second read HIT
+
+========================================================================
+3. Buy book 2, then info again: MISS with the new quantity
+========================================================================
+> GET http://localhost:5001/info/2
+< 200 {"price": 50.0, "quantity": 3, "title": "RPCs for Noobs"}
+> POST http://localhost:5000/purchase/2
+< 200 {"book_id": 2, "message": "bought book RPCs for Noobs", "status": "success", "title": "RPCs for Noobs"}
+> GET http://localhost:5000/cache/stats
+< 200 {"hits": 2, "invalidations": 19, "misses": 3}
+> GET http://localhost:5000/info/2
+< 200 {"price": 50.0, "quantity": 2, "title": "RPCs for Noobs"}
+> GET http://localhost:5000/cache/stats
+< 200 {"hits": 2, "invalidations": 19, "misses": 4}
+$ docker compose logs --no-color --timestamps --since 2026-12-16T20:31:01Z frontend catalog1 catalog2 order1 order2  (sorted by time; only [SERVICE] lines)
+frontend-1 | 20:31:02.282 [FRONTEND] Received invalidation for book 2
+frontend-1 | 20:31:02.282 [FRONTEND] CACHE INVALIDATE book 2
+frontend-1 | 20:31:02.282 [FRONTEND] Invalidation acknowledged for book 2
+frontend-1 | 20:31:02.291 [FRONTEND] Requesting book info: 2
+frontend-1 | 20:31:02.291 [FRONTEND] CACHE MISS book 2
+frontend-1 | 20:31:02.291 [FRONTEND] Catalog replica: http://catalog1:5001 endpoint: /info/2
+catalog1-1 | 20:31:02.295 [CATALOG-PRIMARY] Info requested for book 2
+frontend-1 | 20:31:02.296 [FRONTEND] CACHE STORE book 2
+frontend-1 | 20:31:02.299 [FRONTEND] Requesting book info: 2
+frontend-1 | 20:31:02.299 [FRONTEND] CACHE HIT book 2
+catalog1-1 | 20:31:02.501 [CATALOG-PRIMARY] Info requested for book 2
+order1-1   | 20:31:02.506 [ORDER] Orders list requested | 2 orders
+frontend-1 | 20:31:02.524 [FRONTEND] Purchase request for book 2
+frontend-1 | 20:31:02.524 [FRONTEND] Order replica: http://order2:5002 endpoint: /purchase/2
+order2-1   | 20:31:02.527 [ORDER] Purchase request for book 2
+catalog2-1 | 20:31:02.531 [CATALOG-REPLICA] Info requested for book 2
+frontend-1 | 20:31:02.541 [FRONTEND] Received invalidation for book 2
+frontend-1 | 20:31:02.541 [FRONTEND] CACHE INVALIDATE book 2
+frontend-1 | 20:31:02.541 [FRONTEND] Invalidation acknowledged for book 2
+catalog2-1 | 20:31:02.628 [CATALOG-REPLICA] REPLICATE book 2 | price 50.0 | quantity 2 | version 3 | applied | 4.1ms
+frontend-1 | 20:31:02.631 [FRONTEND] Received invalidation for book 2
+frontend-1 | 20:31:02.631 [FRONTEND] CACHE INVALIDATE book 2
+frontend-1 | 20:31:02.631 [FRONTEND] Invalidation acknowledged for book 2
+catalog1-1 | 20:31:02.631 [CATALOG-PRIMARY] WRITE book 2 | price 50.0 | quantity 2 | version 3 | lock 0.0ms | invalidate 4.0ms | write 78.7ms | sync 8.3ms | invalidate again 2.7ms | total 93.8ms
+catalog2-1 | 20:31:02.632 [CATALOG-REPLICA] Forwarded POST /decrement/2 to primary | status 200 | 98.1ms
+order1-1   | 20:31:02.644 [ORDER] REPLICATE received 1 orders | new 1
+order2-1   | 20:31:02.645 [ORDER] bought book RPCs for Noobs (order 7d096d7f-ea75-40b1-ac45-076a1f9982bf) | decrement 100.6ms | record 3.9ms | sync 7.4ms | total 117.7ms
+frontend-1 | 20:31:02.646 [FRONTEND] Order service replied 200
+frontend-1 | 20:31:02.646 [FRONTEND] CACHE INVALIDATE book 2
+frontend-1 | 20:31:02.673 [FRONTEND] Requesting book info: 2
+frontend-1 | 20:31:02.673 [FRONTEND] CACHE MISS book 2
+frontend-1 | 20:31:02.673 [FRONTEND] Catalog replica: http://catalog2:5001 endpoint: /info/2
+catalog2-1 | 20:31:02.675 [CATALOG-REPLICA] Info requested for book 2
+frontend-1 | 20:31:02.676 [FRONTEND] CACHE STORE book 2
+CHECK PASS: purchase returned 200
+CHECK PASS: next info is a MISS with quantity 2
+
+========================================================================
+4. Both catalogs and both order databases agree
+========================================================================
+catalog1: #1 qty=5 v=0, #2 qty=2 v=3, #3 qty=5 v=0, #4 qty=5 v=0, #5 qty=5 v=0, #6 qty=5 v=0, #7 qty=5 v=0
+catalog2: #1 qty=5 v=0, #2 qty=2 v=3, #3 qty=5 v=0, #4 qty=5 v=0, #5 qty=5 v=0, #6 qty=5 v=0, #7 qty=5 v=0
+CHECK PASS: catalog1 and catalog2 snapshots identical
+new order: {"book_id": 2, "book_title": "RPCs for Noobs", "created_at": "2026-12-16T20:31:02.633+00:00", "id": "7d096d7f-ea75-40b1-ac45-076a1f9982bf", "status": "success"}
+order1 has 3 orders, order2 has 3 orders
+CHECK PASS: order1 and order2 contain the same orders (same id and created_at)
+
+========================================================================
+5. Stop catalog2, buy once, start it again: it catches up
+========================================================================
+$ docker compose stop catalog2
+ Container bazar-distributed-bookstore-catalog2-1  Stopping
+ Container bazar-distributed-bookstore-catalog2-1  Stopped
+> POST http://localhost:5002/purchase/2
+< 200 {"book_id": 2, "message": "bought book RPCs for Noobs", "status": "success", "title": "RPCs for Noobs"}
+CHECK PASS: purchase with catalog2 stopped returned 200
+> GET http://localhost:5011/info/2
+< unreachable: [WinError 10061] No connection could be made because the target machine actively refused it
+> GET http://localhost:5001/info/2
+< 200 {"price": 50.0, "quantity": 1, "title": "RPCs for Noobs"}
+$ docker compose start catalog2
+ Container bazar-distributed-bookstore-catalog1-1  Waiting
+ Container bazar-distributed-bookstore-catalog1-1  Healthy
+ Container bazar-distributed-bookstore-catalog2-1  Starting
+ Container bazar-distributed-bookstore-catalog2-1  Started
+CHECK PASS: catalog2 healthy again
+> GET http://localhost:5011/info/2
+< 200 {"price": 50.0, "quantity": 1, "title": "RPCs for Noobs"}
+catalog1: #1 qty=5 v=0, #2 qty=1 v=4, #3 qty=5 v=0, #4 qty=5 v=0, #5 qty=5 v=0, #6 qty=5 v=0, #7 qty=5 v=0
+catalog2: #1 qty=5 v=0, #2 qty=1 v=4, #3 qty=5 v=0, #4 qty=5 v=0, #5 qty=5 v=0, #6 qty=5 v=0, #7 qty=5 v=0
+CHECK PASS: catalog2 caught up
+$ docker compose logs --no-color --timestamps --since 2026-12-16T20:31:01Z catalog1 catalog2  (sorted by time; only [SERVICE] lines)
+catalog1-1 | 20:31:02.295 [CATALOG-PRIMARY] Info requested for book 2
+catalog1-1 | 20:31:02.501 [CATALOG-PRIMARY] Info requested for book 2
+catalog2-1 | 20:31:02.531 [CATALOG-REPLICA] Info requested for book 2
+catalog2-1 | 20:31:02.628 [CATALOG-REPLICA] REPLICATE book 2 | price 50.0 | quantity 2 | version 3 | applied | 4.1ms
+catalog1-1 | 20:31:02.631 [CATALOG-PRIMARY] WRITE book 2 | price 50.0 | quantity 2 | version 3 | lock 0.0ms | invalidate 4.0ms | write 78.7ms | sync 8.3ms | invalidate again 2.7ms | total 93.8ms
+catalog2-1 | 20:31:02.632 [CATALOG-REPLICA] Forwarded POST /decrement/2 to primary | status 200 | 98.1ms
+catalog2-1 | 20:31:02.675 [CATALOG-REPLICA] Info requested for book 2
+catalog1-1 | 20:31:02.910 [CATALOG-PRIMARY] Snapshot requested | 7 books
+catalog2-1 | 20:31:02.916 [CATALOG-REPLICA] Snapshot requested | 7 books
+catalog1-1 | 20:31:04.451 [CATALOG-PRIMARY] Info requested for book 2
+catalog1-1 | 20:31:05.464 [CATALOG-PRIMARY] SYNC FAILED book 2: push not applied by ['http://catalog2:5001']. Retrying every 2s
+catalog1-1 | 20:31:05.464 [CATALOG-PRIMARY] WRITE book 2 | price 50.0 | quantity 1 | version 4 | lock 0.0ms | invalidate 3.0ms | write 3.7ms | sync 1000.4ms | invalidate again 3.0ms | total 1010.2ms
+catalog1-1 | 20:31:09.549 [CATALOG-PRIMARY] Info requested for book 2
+catalog1-1 | 20:31:10.639 [CATALOG-PRIMARY] Snapshot requested | 7 books
+catalog2-1 | 20:31:10.647 [CATALOG] Database initialized successfully.
+catalog2-1 | 20:31:10.647 [CATALOG-REPLICA] Startup snapshot from primary applied | 7 books | 12.6ms
+catalog2-1 | 20:31:11.024 [CATALOG-REPLICA] REPLICATE book 2 | price 50.0 | quantity 1 | version 4 | applied | 0.5ms
+catalog2-1 | 20:31:13.024 [CATALOG-REPLICA] REPLICATE book 2 | price 50.0 | quantity 1 | version 4 | applied | 0.3ms
+catalog1-1 | 20:31:13.028 [CATALOG-PRIMARY] SYNC RECOVERED book 2
+catalog2-1 | 20:31:14.025 [CATALOG-REPLICA] REPLICATE book 2 | price 50.0 | quantity 1 | version 4 | applied | 0.3ms
+catalog2-1 | 20:31:22.488 [CATALOG-REPLICA] Info requested for book 2
+catalog1-1 | 20:31:22.494 [CATALOG-PRIMARY] Snapshot requested | 7 books
+catalog2-1 | 20:31:22.499 [CATALOG-REPLICA] Snapshot requested | 7 books
+
+========================================================================
+Summary
+========================================================================
+PASS  all 5 services healthy
+PASS  first read MISS, second read HIT
+PASS  purchase returned 200
+PASS  next info is a MISS with quantity 2
+PASS  catalog1 and catalog2 snapshots identical
+PASS  order1 and order2 contain the same orders (same id and created_at)
+PASS  purchase with catalog2 stopped returned 200
+PASS  catalog2 healthy again
+PASS  catalog2 caught up
+
+9 passed, 0 failed
